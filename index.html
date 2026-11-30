@@ -1286,8 +1286,8 @@ var tt=null;
 function toast(msg){var el=document.getElementById('toast');el.textContent=msg;el.classList.add('show');clearTimeout(tt);tt=setTimeout(function(){el.classList.remove('show')},1800)}
 
 /* ================= 시작 ================= */
-var APPV='28';
-var BUILT='2026년 11월 26일 오후 1:50';
+var APPV='29';
+var BUILT='2026년 12월 1일 오전 8:45';
 function save(){var Pp={},Hh={};COLS.forEach(function(c){Pp[c]=S[c].filter(function(x){return !x._sh});Hh[c]=S[c].filter(function(x){return x._sh})});lsSet('mina-local',Pp);lsSet('mina-shared',Hh)}
 function clearSamples(){COLS.forEach(function(c){S[c].filter(function(x){return x.sample}).forEach(function(x){del(c,x.id)})});toast('예시를 지웠어요. 이제 직접 채워보세요')}
 function backupJSON(){var o={app:'mina-day',version:1,exportedAt:new Date().toISOString()};COLS.forEach(function(c){o[c]=S[c].filter(function(x){return !x._sh})});return JSON.stringify(o,null,1)}
@@ -1472,7 +1472,7 @@ function copyInvite(){
   try{navigator.clipboard.writeText(txt).then(function(){toast(MODE==='me'?'초대 링크를 복사했어요. 남편에게 보내주세요':'복사했어요')},function(){toast('복사가 안 돼요. 코드를 직접 보내주세요: '+spaceId())})}catch(e){toast('코드: '+spaceId())}
 }
 /* ================= 폰 알림 (남편과 공유한 항목 제외) ================= */
-var VAPID='';
+var VAPID='BKazBVGV2P7PlqSvvPePa3G_1DHybAUz56T7O5IKS6c-CQXxSDcPhikQdt-ihvMJEzjEAfaJHFIlQoUk6PjU1vg';
 var pushBusy=false;
 function pushSupported(){return 'serviceWorker' in navigator&&'PushManager' in window&&'Notification' in window}
 function isStandalone(){return (window.matchMedia&&matchMedia('(display-mode: standalone)').matches)||navigator.standalone===true}

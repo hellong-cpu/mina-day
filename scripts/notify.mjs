@@ -2,7 +2,8 @@
 // GitHub Actions 에서 10분마다 실행. 비밀값 FIREBASE_SA(서비스 계정 JSON) 필요.
 import admin from 'firebase-admin';
 
-const sa = JSON.parse(process.env.FIREBASE_SA || '{}');
+let sa = {};
+try { sa = JSON.parse(process.env.FIREBASE_SA || process.env.FIREBASE_SERVICE_ACCOUNT || '{}'); } catch (e) { console.log('비밀값이 올바른 JSON이 아니에요'); process.exit(0); }
 if (!sa.project_id) { console.log('FIREBASE_SA 비밀값이 없어요'); process.exit(0); }
 admin.initializeApp({ credential: admin.credential.cert(sa) });
 const db = admin.firestore();
@@ -27,8 +28,9 @@ function jstNow(d = new Date()) {
   const h = +o.hour % 24;
   return { today: `${o.year}-${o.month}-${o.day}`, min: h*60 + (+o.minute), h };
 }
-const NOWJ = process.env.FAKE_NOW ? jstNow(new Date(process.env.FAKE_NOW)) : jstNow();
-const TODAY = NOWJ.today, TOMORROW = addDays(TODAY, 1);
+let NOWJ, TODAY, TOMORROW;
+function tick() { NOWJ = process.env.FAKE_NOW ? jstNow(new Date(process.env.FAKE_NOW)) : jstNow(); TODAY = NOWJ.today; TOMORROW = addDays(TODAY, 1); }
+tick();
 
 function evRule(e) {
   if (e.rr && e.rr.unit) return e.rr;
@@ -85,73 +87,104 @@ function summary(it, s) {
 }
 
 /* ---------- 보내기 ---------- */
-async function send(uid, tokens, msg) {
-  if (DRY) { console.log('[DRY]', uid, JSON.stringify(msg)); return []; }
+async function send(tokens, msg) {
+  if (DRY) { console.log('[DRY]', JSON.stringify(msg)); return []; }
   const res = await admin.messaging().sendEachForMulticast({
     tokens,
     data: { title: msg.title, body: msg.body, tag: msg.tag || '', url: './' },
     webpush: { headers: { Urgency: 'high', TTL: String(msg.ttl || 3600) } },
   });
   const bad = [];
-  res.responses.forEach((r, i) => { if (!r.success) { const c = r.error && r.error.code || ''; console.log('실패', c); if (/registration-token-not-registered|invalid-registration-token|invalid-argument/.test(c)) bad.push(tokens[i]); } });
+  res.responses.forEach((r, i) => { if (!r.success) { const c = r.error && r.error.code || ''; console.log('실패', c); if (/registration-token-not-registered|invalid-registration-token/.test(c)) bad.push(tokens[i]); } });
+  console.log('알림 1건:', res.successCount, '대 성공');
   return bad;
 }
 
-async function loadCol(uid, c) {
-  const snap = await db.collection('users').doc(uid).collection(c).get();
-  return snap.docs.map(d => Object.assign({ id: d.id }, d.data())).filter(x => !x.sample);
+/* 사용자별 데이터: 오래 도는 동안은 실시간 구독으로 바뀐 것만 읽어요 (Firestore 읽기 수 절약) */
+const COLS = ['events','todos','routines','annual'];
+const U = {};
+function watchUser(uid) {
+  const u = U[uid] = { S: { events:[], todos:[], routines:[], annual:[] }, P: null, ready: 0, L: null };
+  const ref = db.collection('users').doc(uid);
+  ref.collection('meta').doc('pushme').onSnapshot(d => { u.P = d.exists ? d.data() : null; u.ready |= 1; }, e => console.log('구독 오류', e.code));
+  COLS.forEach((c, i) => ref.collection(c).onSnapshot(q => { u.S[c] = q.docs.map(d => Object.assign({ id: d.id }, d.data())).filter(x => !x.sample); u.ready |= (2 << i); }, e => console.log('구독 오류', e.code)));
+}
+async function loadUserOnce(uid) {
+  const u = U[uid] = { S: {}, P: null, ready: 31, L: null };
+  const ref = db.collection('users').doc(uid);
+  const p = await ref.collection('meta').doc('pushme').get(); u.P = p.exists ? p.data() : null;
+  if (!u.P || !(u.P.tokens || []).length) return;
+  for (const c of COLS) u.S[c] = (await ref.collection(c).get()).docs.map(d => Object.assign({ id: d.id }, d.data())).filter(x => !x.sample);
 }
 
-async function runUser(uid) {
-  const meta = db.collection('users').doc(uid).collection('meta');
-  const pdoc = await meta.doc('push').get();
-  const P = pdoc.exists ? pdoc.data() : null;
-  let tokens = (P && P.tokens || []).filter(Boolean);
+async function check(uid) {
+  const u = U[uid];
+  if (u.ready !== 31 || !u.P) return;
+  let tokens = (u.P.tokens || []).filter(Boolean);
   if (!tokens.length) return;
-
+  const meta = db.collection('users').doc(uid).collection('meta');
   const lref = meta.doc('pushlog');
-  const ldoc = await lref.get();
-  let L = ldoc.exists ? ldoc.data() : {};
-  if (L.day !== TODAY) L = { day: TODAY, morning: false, evening: false, ev: {} };
+  if (!u.L) { const ld = await lref.get(); u.L = ld.exists ? ld.data() : {}; }
+  let L = u.L;
+  if (L.day !== TODAY) L = u.L = { day: TODAY, morning: false, evening: false, ev: {} };
   L.ev = L.ev || {};
+  const S = u.S, out = [];
+  const mm = toMin(u.P.morning || '09:00'), em = toMin(u.P.evening || '21:00');
 
-  const S = {};
-  for (const c of ['events','todos','routines','annual']) S[c] = await loadCol(uid, c);
-
-  const out = [];
-  const mm = toMin(P.morning || '09:00'), em = toMin(P.evening || '21:00');
-
-  // 1) 아침 요약 (9시~12시 사이 첫 실행 때 한 번)
+  // 1) 아침 요약 (9시 이후 첫 확인 때 한 번, 12시 넘으면 건너뜀)
   if (!L.morning && NOWJ.min >= mm && NOWJ.min < mm + 180) {
     L.morning = true;
-    const it = dayItems(S, TODAY, true), lines = summary(it, TODAY);
-    const p = parse(TODAY);
+    const it = dayItems(S, TODAY, true), lines = summary(it, TODAY), p = parse(TODAY);
     out.push({ title: `좋은 아침! 오늘 ${p.m}/${p.d}(${WD[dow(p.y,p.m,p.d)]})`, body: lines.length ? lines.join('\n') : '오늘은 등록된 일정이 없어요. 여유로운 하루 보내요 🌱', tag: 'morning', ttl: 3*3600 });
   }
-
-  // 2) 일정 시작 30분 전 (시간이 있는 일정)
+  // 2) 일정 시작 30분 전
   S.events.filter(e => e.time && eventOn(e, TODAY)).forEach(e => {
     const left = toMin(e.time) - NOWJ.min, key = e.id + '@' + e.time;
-    if (left > 40 || left < -5 || L.ev[key]) return;
+    if (left > 31 || left < -5 || L.ev[key]) return;
     L.ev[key] = true;
     out.push({ title: left > 2 ? `${left}분 뒤 · ${e.time}` : `지금 시작 · ${e.time}`, body: e.title || '일정', tag: 'ev-' + e.id, ttl: 1800 });
   });
-
-  // 3) 저녁 내일 미리보기 (21시~24시, 내일 뭔가 있을 때만)
+  // 3) 밤 9시 내일 미리보기 (내일 뭔가 있을 때만)
   if (!L.evening && NOWJ.min >= em) {
     L.evening = true;
-    const it = dayItems(S, TOMORROW, false), lines = summary(it, TOMORROW);
-    const p = parse(TOMORROW);
+    const it = dayItems(S, TOMORROW, false), lines = summary(it, TOMORROW), p = parse(TOMORROW);
     if (lines.length) out.push({ title: `내일 ${p.m}/${p.d}(${WD[dow(p.y,p.m,p.d)]}) 미리보기`, body: lines.join('\n'), tag: 'evening', ttl: 6*3600 });
   }
-
+  const changed = L.day !== (u.Lsaved || '') || out.length || L.morning !== u.Lm || L.evening !== u.Le;
   let bad = [];
-  for (const m of out) { bad = bad.concat(await send(uid, tokens, m)); tokens = tokens.filter(t => bad.indexOf(t) < 0); if (!tokens.length) break; }
-  if (bad.length && !DRY) await meta.doc('push').set({ tokens: admin.firestore.FieldValue.arrayRemove(...bad) }, { merge: true });
-  if (!DRY) await lref.set(L);
-  console.log(uid.slice(0,6), '보낸 알림', out.length);
+  for (const m of out) { bad = bad.concat(await send(tokens, m)); tokens = tokens.filter(t => bad.indexOf(t) < 0); if (!tokens.length) break; }
+  if (DRY) return;
+  if (bad.length) await meta.doc('pushme').set({ tokens: admin.firestore.FieldValue.arrayRemove(...bad) }, { merge: true });
+  if (changed) { await lref.set(L); u.Lsaved = L.day; u.Lm = L.morning; u.Le = L.evening; }
 }
 
-const users = await db.collection('users').listDocuments();
-for (const u of users) { try { await runUser(u.id); } catch (e) { console.log('오류', u.id.slice(0,6), e.message); } }
-console.log('끝', TODAY, Math.floor(NOWJ.min/60) + ':' + pad(NOWJ.min%60));
+async function checkAll() { tick(); for (const uid of Object.keys(U)) { try { await check(uid); } catch (e) { console.log('오류', e.message); } } }
+
+if (process.env.TEST === '1') {
+  for (const d of await db.collection('users').listDocuments()) {
+    const p = await d.collection('meta').doc('pushme').get(), t = p.exists ? (p.data().tokens || []) : [];
+    if (t.length) { console.log('기기', t.length, '대'); await send(t, { title: '미나의 하루 · 테스트', body: '이 알림이 보이면 서버 알림도 잘 와요 🌱', tag: 'test' }); }
+  }
+  process.exit(0);
+}
+const LOOP = process.env.LOOP === '1';
+const users = (await db.collection('users').listDocuments()).map(d => d.id);
+if (!LOOP) {
+  for (const uid of users) { try { await loadUserOnce(uid); } catch (e) { console.log('오류', e.message); } }
+  await checkAll();
+  console.log('한 번 확인 끝', TODAY, Math.floor(NOWJ.min/60) + ':' + pad(NOWJ.min%60));
+  process.exit(0);
+}
+// 오래 돌기: 5분마다 확인, 약 5시간 40분 뒤 끝 (워크플로가 다음 실행을 이어서 시작)
+users.forEach(watchUser);
+const END = Date.now() + (+process.env.LOOP_MIN || 340) * 60e3;
+await new Promise(r => setTimeout(r, +process.env.WAIT0 || 8000));
+console.log('구독 시작, 사용자', users.length);
+while (Date.now() < END) {
+  await checkAll();
+  const wait = 300e3 - (Date.now() % 300e3) + 5000;
+  if (Date.now() + wait > END) break;
+  await new Promise(r => setTimeout(r, wait));
+}
+console.log('이번 실행 끝');
+process.exit(0);

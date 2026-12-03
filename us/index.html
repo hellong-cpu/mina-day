@@ -1287,8 +1287,8 @@ var tt=null;
 function toast(msg){var el=document.getElementById('toast');el.textContent=msg;el.classList.add('show');clearTimeout(tt);tt=setTimeout(function(){el.classList.remove('show')},1800)}
 
 /* ================= 시작 ================= */
-var APPV='29';
-var BUILT='2026년 12월 1일 오전 8:45';
+var APPV='30';
+var BUILT='2026년 12월 3일 오후 5:10';
 function save(){var Pp={},Hh={};COLS.forEach(function(c){Pp[c]=S[c].filter(function(x){return !x._sh});Hh[c]=S[c].filter(function(x){return x._sh})});lsSet('mina-local',Pp);lsSet('mina-shared',Hh)}
 function clearSamples(){COLS.forEach(function(c){S[c].filter(function(x){return x.sample}).forEach(function(x){del(c,x.id)})});toast('예시를 지웠어요. 이제 직접 채워보세요')}
 function backupJSON(){var o={app:'mina-day',version:1,exportedAt:new Date().toISOString()};COLS.forEach(function(c){o[c]=S[c].filter(function(x){return !x._sh})});return JSON.stringify(o,null,1)}
@@ -1391,7 +1391,7 @@ function initCloud(){
       unsubs.forEach(function(f){try{f()}catch(e){}});unsubs=[];
       var was=user;user=u||null;
       stopSpace();
-      if(user){if(!was)toast(MODE==='me'?'로그인했어요. 폰과 PC가 연동돼요':'로그인했어요');emailOpen=false;startSync()}else{syncState='off';if(was){space=null;clearShared()}}
+      if(user){if(!was)toast(MODE==='me'?'로그인했어요. 폰과 PC가 연동돼요':'로그인했어요');emailOpen=false;startSync();setTimeout(pushFix,1500)}else{syncState='off';if(was){space=null;clearShared()}}
       render();if(form&&form.kind==='settings')drawSheetKeep();
     });
   }catch(e){}
@@ -1489,7 +1489,18 @@ function pushH(){
   else body='<span class="fine">아침 9시 오늘 요약, 일정 30분 전, 기한 당일 할 일, 밤 9시 내일 미리보기를 폰 알림으로 받아요. 남편과 공유한 항목은 빼고 보내요.</span><button type="button" class="btn google" data-act="push-on"'+(pushBusy?' disabled':'')+'>'+(pushBusy?'켜는 중…':'알림 켜기')+'</button>';
   return '<div class="sync"><b>폰 알림</b>'+body+'</div>';
 }
-function pushDoc(){return fsdb.collection('users').doc(user.uid).collection('meta').doc('push')}
+function pushDoc(){return fsdb.collection('users').doc(user.uid).collection('meta').doc('pushme')}
+/* 예전 버전(26~29)이 제레미나 알림 문서(meta/push)에 토큰을 잘못 써서 망가뜨렸을 수 있음 → 고치고, 이 기기 토큰은 pushme 로 다시 저장 */
+function pushFix(){
+  if(MODE!=='me'||!user||!fsdb||lsGet('mina-push-fixed','')===user.uid)return;
+  var ref=fsdb.collection('users').doc(user.uid).collection('meta').doc('push');
+  ref.get().then(function(d){var x=d.exists?d.data():null;
+    if(x&&Array.isArray(x.tokens))return ref.update({tokens:firebase.firestore.FieldValue.delete()});
+  }).then(function(){
+    var tok=lsGet('mina-push-token','');
+    if(tok&&pushSupported()&&Notification.permission==='granted')return pushDoc().set({tokens:firebase.firestore.FieldValue.arrayUnion(tok),tz:'Asia/Tokyo',updatedAt:Date.now()},{merge:true});
+  }).then(function(){lsSet('mina-push-fixed',user.uid)}).catch(function(){});
+}
 function enablePush(){
   if(!user||!window.firebase||!firebase.messaging){toast('알림 기능을 불러오지 못했어요. 앱을 다시 열어주세요.');return}
   pushBusy=true;redrawSettings();

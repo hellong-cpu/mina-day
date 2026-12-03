@@ -1,24 +1,57 @@
+# 미나의 하루 개인 알림
+# - 한 번 시작되면 약 5시간 40분 동안 5분마다 확인하고, 끝나면 다음 실행을 스스로 시작해요.
+# - 아래 cron 은 그 연결이 끊겼을 때 다시 살리는 예비용이에요.
+# 비밀값 FIREBASE_SA (또는 FIREBASE_SERVICE_ACCOUNT) 필요.
 name: 폰 알림 보내기
 on:
   schedule:
-    - cron: '*/10 * * * *'
+    - cron: '7-59/10 * * * *'
   workflow_dispatch:
+permissions:
+  contents: read
+  actions: write
 concurrency:
   group: notify
   cancel-in-progress: false
 jobs:
   notify:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 355
     defaults:
       run:
         working-directory: scripts
     steps:
       - uses: actions/checkout@v4
+        with:
+          sparse-checkout: scripts
       - uses: actions/setup-node@v4
         with:
           node-version: 20
-      - run: npm install --no-audit --no-fund
-      - run: node notify.mjs
+      - run: npm install --no-audit --no-fund --loglevel=error
+      - name: 알림 확인
         env:
           FIREBASE_SA: ${{ secrets.FIREBASE_SA }}
+          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+          LOOP: ${{ github.event_name == 'workflow_dispatch' && '1' || '' }}
+        run: node notify.mjs
+      - name: 다음 실행 시작
+        if: always() && github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X POST "repos/${{ github.repository }}/actions/workflows/notify.yml/dispatches" -f ref=main && echo "다음 실행 시작"
+      - name: 끊겼으면 다시 시작
+        if: always() && github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          n=$(gh api "repos/${{ github.repository }}/actions/workflows/notify.yml/runs?event=workflow_dispatch&per_page=20" --jq '[.workflow_runs[]|select(.status!="completed")]|length')
+          if [ "$n" = "0" ]; then
+            gh api -X POST "repos/${{ github.repository }}/actions/workflows/notify.yml/dispatches" -f ref=main && echo "다시 시작함"
+          else
+            echo "돌고 있음"
+          fi
+      - name: 예약 실행 꺼지지 않게
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/notify.yml/enable" >/dev/null && echo ok || true

@@ -17,6 +17,8 @@ jobs:
   notify:
     runs-on: ubuntu-latest
     timeout-minutes: 355
+    env:
+      HAS_SA: ${{ secrets.FIREBASE_SA != '' || secrets.FIREBASE_SERVICE_ACCOUNT != '' }}
     defaults:
       run:
         working-directory: scripts
@@ -33,14 +35,19 @@ jobs:
           FIREBASE_SA: ${{ secrets.FIREBASE_SA }}
           FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
           LOOP: ${{ github.event_name == 'workflow_dispatch' && '1' || '' }}
-        run: node notify.mjs
+        run: |
+          date +%s > /tmp/start
+          node notify.mjs
       - name: 다음 실행 시작
-        if: always() && github.event_name == 'workflow_dispatch'
+        if: always() && github.event_name == 'workflow_dispatch' && env.HAS_SA == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh api -X POST "repos/${{ github.repository }}/actions/workflows/notify.yml/dispatches" -f ref=main && echo "다음 실행 시작"
+        run: |
+          # 너무 빨리 끝났으면(오류) 바로 다시 돌지 않고 예비 cron 에 맡겨요
+          if [ $(( $(date +%s) - $(cat /tmp/start 2>/dev/null || echo 0) )) -lt 1200 ]; then echo "빨리 끝나서 이어 실행 안 함"; exit 0; fi
+          gh api -X POST "repos/${{ github.repository }}/actions/workflows/notify.yml/dispatches" -f ref=main && echo "다음 실행 시작"
       - name: 끊겼으면 다시 시작
-        if: always() && github.event_name == 'schedule'
+        if: always() && github.event_name == 'schedule' && env.HAS_SA == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

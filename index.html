@@ -575,7 +575,7 @@ function ruleMatch(date,rr,s,noUntil){
   if(rr.unit==='year'){if((b.y-a.y)%n)return false;return b.m===a.m&&b.d===Math.min(a.d,dim(b.y,b.m))}
   return false;
 }
-function eventOn(e,s){if(s<e.date)return false;var rr=evRule(e);if(!rr)return e.date===s;return ruleMatch(e.date,rr,s)}
+function eventOn(e,s){if(s<e.date)return false;if(e.ex&&e.ex.indexOf(s)>=0)return false;var rr=evRule(e);if(!rr)return e.date===s;return ruleMatch(e.date,rr,s)}
 function nextOccs(date,rr,k,from){var out=[],t=from&&from>date?from:date;for(var i=0;i<1500&&out.length<k;i++){if(ruleMatch(date,rr,t))out.push(t);if(rr.until&&t>rr.until)break;t=addDays(t,1)}return out}
 function countUntil(date,rr,count){var c=0,t=date;for(var i=0;i<4000;i++){if(ruleMatch(date,rr,t,true)){c++;if(c>=count)return t}t=addDays(t,1)}return t}
 var UNITW={day:'일',week:'주',month:'개월',year:'년'};
@@ -1286,8 +1286,8 @@ var tt=null;
 function toast(msg){var el=document.getElementById('toast');el.textContent=msg;el.classList.add('show');clearTimeout(tt);tt=setTimeout(function(){el.classList.remove('show')},1800)}
 
 /* ================= 시작 ================= */
-var APPV='30';
-var BUILT='2026년 12월 3일 오후 5:10';
+var APPV='31';
+var BUILT='2026년 12월 23일 오전 11:00';
 function save(){var Pp={},Hh={};COLS.forEach(function(c){Pp[c]=S[c].filter(function(x){return !x._sh});Hh[c]=S[c].filter(function(x){return x._sh})});lsSet('mina-local',Pp);lsSet('mina-shared',Hh)}
 function clearSamples(){COLS.forEach(function(c){S[c].filter(function(x){return x.sample}).forEach(function(x){del(c,x.id)})});toast('예시를 지웠어요. 이제 직접 채워보세요')}
 function backupJSON(){var o={app:'mina-day',version:1,exportedAt:new Date().toISOString()};COLS.forEach(function(c){o[c]=S[c].filter(function(x){return !x._sh})});return JSON.stringify(o,null,1)}
